@@ -251,7 +251,7 @@ $d.SetData("GSpot e2e format", (New-Object System.IO.MemoryStream (, [byte[]](1.
         Shot "07c-google-docs-replaced"
         # The highlight is gone now. Replace again must not write the answer a second time.
         Click-Element $rep
-        Start-Sleep -Milliseconds 3000
+        Start-Sleep -Milliseconds 6500
         if ((Docs-Page $dir).text -ceq $want) { Pass "Google Docs: a second Replace changes nothing" "" } else { Fail "Google Docs: a second Replace changes nothing" "page '$((Docs-Page $dir).text)'" }
       } else { Fail "Google Docs: the answer has a Replace button" "not found through UI Automation" }
     } else { Fail "Google Docs: the panel shows the styles" "no Simple button through UI Automation" }

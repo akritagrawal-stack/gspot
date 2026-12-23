@@ -23,12 +23,14 @@ const EIGHT = [
   { tool: "Paraphraser", start: "Professional", feature: "paraphrase" },
   { tool: "Humanizer", start: "The Naturalist", feature: "humanize" },
   { tool: "Translate", start: "Translate all", feature: "translate" },
-  { tool: "Explain It", start: "Explain highlighted text", feature: "explain" },
+  { tool: "Explain It", start: "Explain the whole page", feature: "explain" },
   { tool: "Tone Detector", start: "Check highlighted text", feature: "tone" },
   { tool: "Reader Reactions", start: "Predict reactions", feature: "reactions" },
   { tool: "AI Detector", start: "Check this text", feature: "detector" },
   { tool: "Plagiarism", start: "Check this text", feature: "plagiarism" },
 ] as const;
+/** The same in Google Docs, where Explain It says that it works on the highlight. */
+const IN_DOCS = EIGHT.map((e) => (e.tool === "Explain It" ? { ...e, start: "Explain highlighted text" } : e));
 const REWRITERS = EIGHT.slice(0, 3);
 
 interface Box { id: string; app: string; docs: boolean; /** Google Docs only. */ page: { before: string; highlight: string; after: string }; /** Ordinary boxes. */ text: string; selection: [number, number] }
@@ -161,7 +163,7 @@ afterEach(async () => {
 });
 
 describe("Google Docs on Windows: each tool", () => {
-  it.each(EIGHT)("$tool starts with one press and answers for exactly the highlight", async ({ tool, start, feature }) => {
+  it.each(IN_DOCS)("$tool starts with one press and answers for exactly the highlight", async ({ tool, start, feature }) => {
     const highlight = `  ${FIRST}\n\n${SECOND}\n`;
     await openPanel(googleDoc(highlight));
     await open(tool);
@@ -173,7 +175,7 @@ describe("Google Docs on Windows: each tool", () => {
     expect(pageText(desk.front)).toBe(`Chapter one.\n\n${highlight}\n\nChapter two.`);
   });
 
-  it.each(EIGHT)("$tool says what the host said when nothing is highlighted, and works after that", async ({ tool, start, feature }) => {
+  it.each(IN_DOCS)("$tool says what the host said when nothing is highlighted, and works after that", async ({ tool, start, feature }) => {
     await openPanel(googleDoc(""));
     await open(tool);
     await press(start);

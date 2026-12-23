@@ -104,8 +104,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --locked --manifest-path tests/google-docs/Cargo.toml
 
-  # Twice on each Windows: with the test scripts as they are in the branch for the pull request, and
-  # with the corrected scripts of this branch. The app is the same.
+  # With the corrected scripts of this branch. Runs 1 and 2 also used the scripts as they are in the
+  # branch for the pull request (add as-written to the matrix to do that again). The app is the same.
   e2e:
     name: e2e on ${{ matrix.os }}, scripts ${{ matrix.scripts }}
     needs: build
@@ -113,7 +113,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
-        scripts: [as-written, corrected]
+        scripts: [corrected]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
