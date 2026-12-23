@@ -189,6 +189,14 @@ describe("Google Docs on Windows: each tool", () => {
     expect(shown()).toContain(answerFor(feature, FIRST));
   });
 
+  it("Paraphraser says to highlight text in Google Docs, and not in Notepad", async () => {
+    await openPanel(googleDoc(""));
+    await open("Paraphraser");
+    expect(shown()).toMatch(/Google Docs.*highlight/i);
+    await clickInto(notepad(NOTE));
+    expect(shown()).not.toMatch(/Google Docs/);
+  });
+
   it("shows the message for a highlight that is too long", async () => {
     await openPanel(googleDoc("a".repeat(12_001)));
     await open("Paraphraser");
@@ -326,6 +334,42 @@ describe("Google Docs on Windows: Replace", () => {
     await press("Show changes");
     const before = [...screen.querySelectorAll(".diff > *")].filter((n) => n.tagName !== "INS").map((n) => n.textContent).join("");
     expect(before.replace(/\s+/g, " ").trim()).toBe(FIRST);
+  });
+});
+
+describe("two apps with the same words, and another app's tone", () => {
+  it.each(REWRITERS)("$tool: an answer for one app never goes into another app with the same words", async ({ tool, start }) => {
+    await openPanel(notepad(NOTE));
+    await open(tool);
+    await press(start);
+    await clickInto(notepad(NOTE, "wordpad"));
+    await press("Replace");
+    expect(desk.front.text).toBe(NOTE);
+    expect(toast()).not.toBe("");
+    expect(toast()).not.toMatch(/^Replaced/);
+  });
+
+  it("Tone Detector takes Notepad's tone away when the person is in Google Docs", async () => {
+    await openPanel(notepad(NOTE));
+    await open("Tone Detector");
+    await settle(2_500);
+    expect(shown()).toContain("Calm");
+    await clickInto(googleDoc(FIRST));
+    await settle(10_000);
+    expect(shown()).not.toContain("Calm");
+    expect(desk.copies).toEqual([]);
+  });
+
+  it("Tone Detector does not show Notepad's tone when it arrives after the person went to Google Docs", async () => {
+    await openPanel(notepad(NOTE));
+    desk.hold = true;
+    await open("Tone Detector");
+    await settle(2_500);
+    expect(desk.runs).toEqual([{ feature: "tone", text: NOTE }]);
+    await clickInto(googleDoc(FIRST));
+    await answerArrives();
+    await settle(10_000);
+    expect(shown()).not.toContain("Calm");
   });
 });
 
