@@ -23,7 +23,7 @@ const EIGHT = [
   { tool: "Paraphraser", start: "Professional", feature: "paraphrase" },
   { tool: "Humanizer", start: "The Naturalist", feature: "humanize" },
   { tool: "Translate", start: "Translate all", feature: "translate" },
-  { tool: "Explain It", start: "Explain the whole page", feature: "explain" },
+  { tool: "Explain It", start: "Explain highlighted text", feature: "explain" },
   { tool: "Tone Detector", start: "Check highlighted text", feature: "tone" },
   { tool: "Reader Reactions", start: "Predict reactions", feature: "reactions" },
   { tool: "AI Detector", start: "Check this text", feature: "detector" },

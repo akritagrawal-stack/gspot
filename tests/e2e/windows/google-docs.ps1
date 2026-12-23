@@ -121,12 +121,28 @@ function Test-GoogleDocs([string]$Edge) {
 
   # The clipboard of the person: formatted text and a format of another program.
   $own = [byte[]](1..200)
+  # They copy in a program of their own that stays open and answers Windows, as programs do. This script
+  # must not own the clipboard: it answers nothing while it waits for GSpot, and Windows lets another
+  # program (Edge) empty the clipboard only after the owner was told, so the first copy took seconds.
   function Person-Copies {
-    $d = New-Object System.Windows.Forms.DataObject
-    $d.SetData("UnicodeText", "a phone number")
-    $d.SetData("HTML Format", "Version:0.9`r`nStartHTML:0000000055`r`nEndHTML:0000000076`r`n<b>a phone number</b>")
-    $d.SetData("GSpot e2e format", (New-Object System.IO.MemoryStream (, $own)))
-    [System.Windows.Forms.Clipboard]::SetDataObject($d, $true, 20, 100)
+    if ($script:docsPerson) { Stop-Process -Id $script:docsPerson.Id -Force -ErrorAction SilentlyContinue }
+    $f = Join-Path $dir "person.ps1"; $flag = Join-Path $dir "copied.txt"
+    Remove-Item $flag -Force -ErrorAction SilentlyContinue
+    [System.IO.File]::WriteAllText($f, @'
+param([string]$Flag)
+Add-Type -AssemblyName System.Windows.Forms
+$d = New-Object System.Windows.Forms.DataObject
+$d.SetData("UnicodeText", "a phone number")
+$d.SetData("HTML Format", "Version:0.9`r`nStartHTML:0000000055`r`nEndHTML:0000000076`r`n<b>a phone number</b>")
+$d.SetData("GSpot e2e format", (New-Object System.IO.MemoryStream (, [byte[]](1..200))))
+[System.Windows.Forms.Clipboard]::SetDataObject($d, $true, 20, 100)
+[System.IO.File]::WriteAllText($Flag, "yes")
+[System.Windows.Forms.Application]::Run()
+'@)
+    $script:docsPerson = Start-Process powershell -NoNewWindow -PassThru -ArgumentList "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", "`"$f`"", "`"$flag`""
+    if (-not (Wait-Until { Test-Path $flag } 20)) { throw "the person's program did not copy" }
+    $x = Clipboard-Difference
+    if ($x) { throw "the person's program did not copy: $x" }
   }
   function Clipboard-Difference {
     $d = Wait-Until { [System.Windows.Forms.Clipboard]::GetDataObject() } 5
@@ -350,6 +366,7 @@ function Test-GoogleDocs([string]$Edge) {
     Shot "fail-docs"
   } finally {
     if ($npw) { Stop-Process -Id $npw.Id -Force -ErrorAction SilentlyContinue }
+    if ($script:docsPerson) { Stop-Process -Id $script:docsPerson.Id -Force -ErrorAction SilentlyContinue }
     Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     foreach ($j in $jobs) { Stop-Job $j -ErrorAction SilentlyContinue; Remove-Job $j -Force -ErrorAction SilentlyContinue }
     if ($cert) { Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue }
