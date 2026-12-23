@@ -1,0 +1,159 @@
+# Only for this fork's branch ci/google-docs-windows. Not meant for a pull request.
+# Builds the GSpot installer without any secret (no updater files, no code signing, no app token),
+# runs the unit tests and the panel tests on Windows, and drives the installed app with
+# tests/e2e/windows/e2e.ps1 (with google-docs.ps1). No release is made.
+name: google-docs-windows
+
+on:
+  push:
+    branches: ['ci/google-docs-windows']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: google-docs-windows
+  cancel-in-progress: true
+
+env:
+  DO_NOT_TRACK: '1'
+  PUBLIK_NO_AUTO_UPDATE: '1'
+
+jobs:
+  build:
+    name: Installer without secrets
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          rustup default 1.97.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: pnpm
+        run: npm install -g pnpm@12.8.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: Install the UI packages
+        run: pnpm --dir ui install --frozen-lockfile
+      - name: Build the installer
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content "$env:RUNNER_TEMP\no-updater.json" -Encoding utf8NoBOM
+          & ..\ui\node_modules\.bin\tauri.cmd build --bundles nsis --config "$env:RUNNER_TEMP\no-updater.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force ..\dist | Out-Null
+          Copy-Item target\release\bundle\nsis\*-setup.exe ..\dist\
+          Get-FileHash ..\dist\*.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-no-secrets
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  unit:
+    name: Unit and panel tests on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          rustup default 1.97.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: pnpm
+        run: npm install -g pnpm@12.8.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      # The Rust crate embeds ui/dist at compile time, so the UI is built before the unit tests.
+      - name: UI build
+        run: |
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui run build
+      - name: Panel tests
+        if: ${{ !cancelled() }}
+        run: pnpm --dir ui test
+      - name: Rust unit tests
+        if: ${{ !cancelled() }}
+        working-directory: src-tauri
+        run: cargo test --locked
+      - name: Google Docs on a pretend desktop
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --manifest-path tests/google-docs/Cargo.toml
+
+  e2e:
+    name: e2e on ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tests/e2e/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-no-secrets
+          path: dist
+      - name: ffmpeg for the recording
+        continue-on-error: true
+        timeout-minutes: 6
+        run: choco install ffmpeg -y --no-progress
+      - name: Install, start and drive GSpot
+        shell: powershell
+        timeout-minutes: 35
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path
+          $exe = Get-ChildItem dist/*-setup.exe | Select-Object -First 1
+          & powershell -ExecutionPolicy Bypass -File tests/e2e/windows/e2e.ps1 -Installer $exe.FullName -Out e2e-out
+          exit $LASTEXITCODE
+      # One picture for each second of the recording, with the time since its start.
+      - name: Pictures from the recording
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path
+          New-Item -ItemType Directory -Force e2e-frames | Out-Null
+          ffmpeg -hide_banner -loglevel error -i e2e-out/session.mp4 -vf "fps=1,scale=1280:-2,drawtext=fontfile='C\:/Windows/Fonts/arial.ttf':text='%{pts\:hms}':x=w-tw-8:y=8:fontsize=22:fontcolor=white:box=1:boxcolor=black" -q:v 5 e2e-frames/s%04d.jpg
+          Write-Host "$(@(Get-ChildItem e2e-frames).Count) pictures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.os }}
+          path: e2e-out/
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frames-${{ matrix.os }}
+          path: e2e-frames/
+          if-no-files-found: ignore
+          retention-days: 14
