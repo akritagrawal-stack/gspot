@@ -101,7 +101,7 @@ jobs:
         run: cargo test --locked
       - name: Google Docs on a pretend desktop
         if: ${{ !cancelled() }}
-        run: cargo test --locked --manifest-path tests/google-docs/Cargo.toml
+        run: cargo test --locked --no-fail-fast --manifest-path tests/google-docs/Cargo.toml
 
   e2e:
     name: e2e on ${{ matrix.os }}, scripts ${{ matrix.scripts }}
