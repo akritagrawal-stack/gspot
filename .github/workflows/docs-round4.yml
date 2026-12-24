@@ -1,6 +1,5 @@
 # Only for this fork's branch ci/docs-round4. Not meant for a pull request.
-# Switches off, on the runner only, the one change that keeps Shift+Enter breaks, and runs the
-# simulated desktop tests: does anything else make them fail?
+# The builder's own probes: what a person would get, as fixed and as at 76a2f37. They assert nothing.
 name: docs-round4
 
 on:
@@ -11,21 +10,75 @@ permissions:
   contents: read
 
 jobs:
-  without-shift-enter-change:
-    name: Simulated desktop without the Shift+Enter change
+  simulated:
+    name: Simulated desktop and panel, fixed and before
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Toolchain
         run: |
           rustup toolchain install 1.97.1 --profile minimal --no-self-update
           rustup default 1.97.1
-      - name: Switch the change off
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: pnpm
+        run: npm install -g pnpm@12.8.1
+      - name: Prepare
         run: |
-          sed -i 's/if !between.is_empty() \&\& between.iter().all(|b| !b.contains(.\\n.))/if false \&\& !between.is_empty()/' src-tauri/src/uia.rs
-          test "$(grep -c 'if false && !between.is_empty()' src-tauri/src/uia.rs)" = 1
-      - name: Google Docs on a pretend desktop
-        run: cargo test --locked --no-fail-fast --manifest-path tests/google-docs/Cargo.toml
+          python3 ci-probe/patch_sim.py
+          cp ci-probe/zz_probe.rs tests/google-docs/tests/
+          pnpm --dir ui install --frozen-lockfile
+          sed -i 's/expect(toast()).toMatch(\/^Replaced\/);$/console.log("PROBE toast: " + toast()); &/' ui/src/windows/GoogleDocs.test.tsx
+      - name: As fixed
+        run: |
+          cargo test --locked --manifest-path tests/google-docs/Cargo.toml --test zz_probe -- --nocapture
+          pnpm --dir ui exec vitest run GoogleDocs -t "Replace puts the answer" 2>&1 | grep -E "PROBE|Tests"
+      - name: Before the fixes
+        run: |
+          git checkout 76a2f37 -- src-tauri/src/uia.rs src-tauri/src/commands.rs ui/src/windows/views/Rewrite.tsx
+          cargo test --locked --manifest-path tests/google-docs/Cargo.toml --test zz_probe -- --nocapture
+          pnpm --dir ui exec vitest run GoogleDocs -t "Replace puts the answer" 2>&1 | grep -E "PROBE|Tests"
+
+  clipboard:
+    name: Real Windows clipboard after Clear, fixed and before
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          rustup default 1.97.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: pnpm
+        run: npm install -g pnpm@12.8.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - name: UI build
+        run: |
+          pnpm --dir ui install --frozen-lockfile
+          pnpm --dir ui run build
+      - name: As fixed
+        shell: bash
+        run: |
+          cat ci-probe/clip.rs >> src-tauri/src/uia.rs
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib probe_clear -- --nocapture
+      - name: Before the fixes
+        shell: bash
+        run: |
+          git checkout 76a2f37 -- src-tauri/src/uia.rs src-tauri/src/commands.rs
+          cat ci-probe/clip.rs >> src-tauri/src/uia.rs
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib probe_clear -- --nocapture
