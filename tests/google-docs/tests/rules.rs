@@ -207,7 +207,8 @@ fn exact(sel: &str, a: &str) -> String {
 /// GD1a: the HTML on the clipboard holds spans with no style but `pre-wrap`, and `<br>`, and nothing else.
 fn only_plain_spans(html: &str) -> bool {
     let Some(inside) = html.split_once("<!--StartFragment-->").and_then(|(_, r)| r.split_once("<!--EndFragment-->")).map(|(i, _)| i) else { return false };
-    inside.split('<').skip(1).all(|t| {
+    // A Shift+Enter is written "&#11;", as measured.
+    !inside.contains('\u{b}') && inside.split('<').skip(1).all(|t| {
         let tag = t.split_once('>').map_or("", |(t, _)| t);
         ["span style=\"white-space:pre-wrap\"", "/span", "br"].contains(&tag)
     })
@@ -219,10 +220,11 @@ fn offsets_right(html: &str) -> bool {
     html.get(a..b).is_some_and(|p| p.starts_with("<html>") && p.ends_with("</html>")) && html.get(..c).is_some_and(|h| h.ends_with("<!--StartFragment-->")) && html.get(d..).is_some_and(|t| t.starts_with("<!--EndFragment-->"))
 }
 
-/// 500 rewrites of generated highlights: (exact document failures, GD1a failures).
-fn rewrites() -> (Wrong, Wrong) {
+/// 500 rewrites of generated highlights: (exact document failures, GD1a failures, GD1a failures for
+/// a Shift+Enter that is the only break).
+fn rewrites() -> (Wrong, Wrong, Wrong) {
     let mut r = Rng(1);
-    let (mut wrong, mut pasted_wrong) = (Wrong::default(), Wrong::default());
+    let (mut wrong, mut pasted_wrong, mut shift_wrong) = (Wrong::default(), Wrong::default(), Wrong::default());
     let mut done = 0;
     let (mut several, mut same, mut other, mut with_html) = (0, 0, 0, 0);
     while done < 500 {
@@ -261,13 +263,14 @@ fn rewrites() -> (Wrong, Wrong) {
         let html = format("HTML Format");
         if p.contains(['\n', '\u{b}']) {
             with_html += 1;
-            pasted_wrong.check(pasted.len() == 1 && html.as_deref().is_some_and(|h| only_plain_spans(h) && offsets_right(h)), size, || what(&format!("GD1a: {p:?} was pasted with HTML {html:?}")));
+            let into = if p.contains('\n') { &mut pasted_wrong } else { &mut shift_wrong };
+            into.check(pasted.len() == 1 && html.as_deref().is_some_and(|h| only_plain_spans(h) && offsets_right(h)), size, || what(&format!("GD1a: {p:?} was pasted with HTML {html:?}")));
         } else {
             pasted_wrong.check(pasted.len() == 1 && format("13").as_deref() == Some(p.as_str()), size, || what(&format!("GD1a: pasted {pasted:?}")));
         }
     }
     assert!(several > 50 && same > 50 && other > 50 && with_html > 50, "the generator must reach each case: {several} {same} {other} {with_html}");
-    (wrong, pasted_wrong)
+    (wrong, pasted_wrong, shift_wrong)
 }
 
 #[test]
@@ -277,9 +280,15 @@ fn gd1_a_rewrite_leaves_the_document_as_it_was_outside_the_highlight() {
 }
 
 #[test]
-fn gd1a_several_lines_are_pasted_as_plain_spans_too() {
+fn gd1a_several_paragraphs_are_pasted_as_plain_spans_too() {
     let _t = turn();
     rewrites().1.end(500);
+}
+
+#[test]
+fn gd1a_a_shift_enter_without_a_new_paragraph_is_pasted_as_plain_spans_too() {
+    let _t = turn();
+    rewrites().2.end(500);
 }
 
 #[test]
@@ -641,7 +650,13 @@ fn a4_the_clipboard_is_the_persons_after_every_replace_that_pastes() {
             2 => {
                 new_desk(vec![box_of(2, "A note.")]);
                 put_on_clipboard(&items);
-                paste_in_a_box("New words.").map_err(|e| e.to_string())
+                let said = paste_in_a_box("New words.").map_err(|e| e.to_string());
+                later();
+                // The box took the new words, not what the person had copied.
+                if said.is_ok() {
+                    wrong.check(text_of(0).contains("New words."), items.len(), || format!("an ordinary box, clipboard {items:?}: {:?}", text_of(0)));
+                }
+                said
             }
             _ => {
                 let shared = look();
@@ -654,6 +669,9 @@ fn a4_the_clipboard_is_the_persons_after_every_replace_that_pastes() {
             }
         };
         later();
+        // What GSpot itself puts there stays out of the clipboard history.
+        let kept = desk().pasted.iter().all(|c| c.iter().any(|(f, _)| f == "ExcludeClipboardContentFromMonitorProcessing"));
+        wrong.check(kept, items.len() + text.len(), || format!("case {case}: a paste without the history mark"));
         wrong.check(clipboard() == before, items.len() + text.len(), || format!("case {case}, clipboard {items:?}: {said:?}\n afterwards {:?}", clipboard()));
         if attachment {
             wrong.check(said.is_err() && pastes() == 0, text.len(), || format!("case {case}: pasted although {items:?} cannot be put back: {said:?}"));
@@ -720,4 +738,79 @@ fn c8_ai_chat_reads_the_whole_highlight_on_a_press_and_says_when_there_is_none()
     let out = start(&look(), "highlight", json!({}));
     wrong.check(desk().keys.is_empty(), 0, || format!("a key in Notepad: {out:?}"));
     wrong.end(done);
+}
+
+/// Chrome can end a copy with a `<br>` of its own, which is not a line of the document.
+#[test]
+fn gd1_the_break_that_the_browser_adds_to_a_copy_is_not_one_of_the_document() {
+    let _t = turn();
+    let text = "Before.\none\ntwo\nAfter.\n";
+    let at = text.find("one").unwrap();
+    let p_of = |w: &str| format!("<p dir=\"ltr\">{}</p>", span(SPAN, w));
+    let mut p = docs(text, &[], (at, at + 8));
+    p.html = Some(docs_clipboard_html(&format!("{}{}<br class=\"Apple-interchange-newline\">", p_of("one"), p_of("two"))));
+    new_desk(vec![p]);
+    let shared = look();
+    let out = start(&shared, "paraphrase", json!({})).unwrap();
+    replace(&shared, "Un\nDeux", out["original"].as_str().unwrap()).unwrap();
+    later();
+    assert_eq!(text_of(0), "Before.\nUn\nDeux\nAfter.\n");
+}
+
+/// A paragraph that holds only a space is not one of the lines that get new words, so the Shift+Enter
+/// beside it stays a Shift+Enter.
+#[test]
+fn gd1_a_paragraph_of_one_space_in_the_middle_does_not_move_the_breaks() {
+    let _t = turn();
+    let text = "one\u{b}two\n \nthree\n";
+    new_desk(vec![docs(text, &[], (0, text.len() - 1))]);
+    let shared = look();
+    let out = start(&shared, "humanize", json!({})).unwrap();
+    replace(&shared, "A\nB\nC", out["original"].as_str().unwrap()).unwrap();
+    later();
+    assert_eq!(text_of(0).replace(" \n", "\n"), "A\u{b}B\n\nC\n");
+}
+
+/// A copy whose HTML does not show the paragraphs: the breaks of the plain text are the ones to keep.
+#[test]
+fn gd1_html_that_does_not_go_with_the_text_still_keeps_the_breaks() {
+    let _t = turn();
+    let text = "Before.\n  one\ntwo\nthree\nAfter.\n";
+    let at = text.find("  one").unwrap();
+    let end = text.find("\nAfter").unwrap();
+    let mut p = docs(text, &[], (at, end));
+    p.html = Some(docs_clipboard_html(&span(SPAN, "one two three")));
+    new_desk(vec![p]);
+    let shared = look();
+    let out = start(&shared, "paraphrase", json!({})).unwrap();
+    replace(&shared, "Un\nDeux\nTrois", out["original"].as_str().unwrap()).unwrap();
+    later();
+    assert_eq!(text_of(0), "Before.\n  Un\nDeux\nTrois\nAfter.\n");
+}
+
+/// What Ctrl+C gives after the paste may end in a break, and writes a Shift+Enter as a new line: both
+/// are still the new words.
+#[test]
+fn gd7_the_new_words_are_recognised_with_an_outer_break_or_a_shift_enter() {
+    let _t = turn();
+    for (old, answer, extra) in [("old words here", "New zebra words.", 1), ("old\u{b}words", "New\nzebra", 0)] {
+        let text = format!("keep me\n{old}\nend\n");
+        let at = text.find(old).unwrap();
+        let mut p = docs(&text, &[], (at, at + old.len()));
+        p.reselect_after_paste = Some((at, at + answer.len() + extra));
+        new_desk(vec![p]);
+        let shared = look();
+        let out = start(&shared, "paraphrase", json!({})).unwrap();
+        assert_eq!(replace(&shared, answer, out["original"].as_str().unwrap()), Ok(()), "{old:?}");
+    }
+}
+
+#[test]
+fn c8_ai_chat_has_the_same_limit_for_the_highlight_as_the_tools() {
+    let _t = turn();
+    let long = "a".repeat(12_001);
+    new_desk(vec![docs(&long, &[], (0, long.len()))]);
+    let said = start(&look(), "highlight", json!({})).expect_err("one character too many");
+    later();
+    assert!(said.contains("too long"), "{said:?}");
 }
