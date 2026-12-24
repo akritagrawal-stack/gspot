@@ -1,0 +1,25 @@
+name: docs rules on windows-2025
+on:
+  push:
+    branches: ['ci/docs-round-fixes']
+permissions:
+  contents: read
+jobs:
+  rules:
+    name: rules ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['gd1_', 'gd1a_', 'gd2_ gd3_ gd6_ gd7_', 'gd9_', '--skip gd']
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          rustup default 1.97.1
+      - shell: bash
+        run: cargo test --locked --no-fail-fast --manifest-path tests/google-docs/Cargo.toml --test rules -- ${{ matrix.part }}
