@@ -1,5 +1,6 @@
 # Only for this fork's branch ci/docs-round4. Not meant for a pull request.
-# The builder's own probes: what a person would get, as fixed and as at 76a2f37. They assert nothing.
+# Installer without any secret, unit and panel tests on Windows, and the installed app driven by
+# tests/e2e/windows/e2e.ps1. No release is made.
 name: docs-round4
 
 on:
@@ -9,50 +10,23 @@ on:
 permissions:
   contents: read
 
-jobs:
-  simulated:
-    name: Simulated desktop and panel, fixed and before
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Toolchain
-        run: |
-          rustup toolchain install 1.97.1 --profile minimal --no-self-update
-          rustup default 1.97.1
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: pnpm
-        run: npm install -g pnpm@12.8.1
-      - name: Prepare
-        run: |
-          python3 ci-probe/patch_sim.py
-          cp ci-probe/zz_probe.rs tests/google-docs/tests/
-          pnpm --dir ui install --frozen-lockfile
-          sed -i 's/expect(toast()).toMatch(\/^Replaced\/);$/console.log("PROBE toast: " + toast()); &/' ui/src/windows/GoogleDocs.test.tsx
-      - name: As fixed
-        run: |
-          cargo test --locked --manifest-path tests/google-docs/Cargo.toml --test zz_probe -- --nocapture
-          pnpm --dir ui exec vitest run GoogleDocs -t "Replace puts the answer" 2>&1 | grep -E "PROBE|Tests"
-      - name: Before the fixes
-        run: |
-          git checkout 76a2f37 -- src-tauri/src/uia.rs src-tauri/src/commands.rs ui/src/windows/views/Rewrite.tsx
-          cargo test --locked --manifest-path tests/google-docs/Cargo.toml --test zz_probe -- --nocapture
-          pnpm --dir ui exec vitest run GoogleDocs -t "Replace puts the answer" 2>&1 | grep -E "PROBE|Tests"
+concurrency:
+  group: docs-round4
+  cancel-in-progress: true
 
-  clipboard:
-    name: Real Windows clipboard after Clear, fixed and before
+env:
+  DO_NOT_TRACK: '1'
+  PUBLIK_NO_AUTO_UPDATE: '1'
+
+jobs:
+  build:
+    name: Installer without secrets
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Toolchain
         shell: bash
         run: |
@@ -67,18 +41,191 @@ jobs:
         with:
           workspaces: src-tauri
           cache-on-failure: true
+      - name: Install the UI packages
+        run: pnpm --dir ui install --frozen-lockfile
+      - name: Build the installer
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content "$env:RUNNER_TEMP\no-updater.json" -Encoding utf8NoBOM
+          & ..\ui\node_modules\.bin\tauri.cmd build --bundles nsis --config "$env:RUNNER_TEMP\no-updater.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force ..\dist | Out-Null
+          Copy-Item target\release\bundle\nsis\*-setup.exe ..\dist\
+          Get-FileHash ..\dist\*.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-no-secrets
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  unit:
+    name: Unit and panel tests on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          rustup default 1.97.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: pnpm
+        run: npm install -g pnpm@12.8.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      # The Rust crate embeds ui/dist at compile time, so the UI is built before the unit tests.
       - name: UI build
         run: |
           pnpm --dir ui install --frozen-lockfile
           pnpm --dir ui run build
-      - name: As fixed
-        shell: bash
+      - name: Panel tests
+        if: ${{ !cancelled() }}
+        run: pnpm --dir ui test
+      - name: Rust unit tests
+        if: ${{ !cancelled() }}
+        working-directory: src-tauri
+        run: cargo test --locked
+      - name: Google Docs on a pretend desktop
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --no-fail-fast --manifest-path tests/google-docs/Cargo.toml
+
+  e2e:
+    name: e2e on ${{ matrix.os }}, scripts ${{ matrix.scripts }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        scripts: [corrected]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tests/e2e/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-no-secrets
+          path: dist
+      - name: ffmpeg for the recording
+        continue-on-error: true
+        timeout-minutes: 6
+        run: choco install ffmpeg -y --no-progress
+      # Writes who owns the clipboard and who has it open, each time that this changes. It never opens it.
+      - name: Clipboard recorder
+        shell: powershell
         run: |
-          cat ci-probe/clip.rs >> src-tauri/src/uia.rs
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib probe_clear -- --nocapture
-      - name: Before the fixes
-        shell: bash
+          [System.IO.File]::WriteAllText("$env:RUNNER_TEMP\recorder.ps1", @'
+          param([string]$Log)
+          Add-Type -TypeDefinition @"
+          using System; using System.Diagnostics; using System.IO; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+          public static class R {
+            [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
+            [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+            [DllImport("user32.dll")] static extern IntPtr GetOpenClipboardWindow();
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+            static string Who(IntPtr h) {
+              if (h == IntPtr.Zero) return "none";
+              uint p; GetWindowThreadProcessId(h, out p); var s = new StringBuilder(128); GetClassName(h, s, 128);
+              string n = "?"; try { n = Process.GetProcessById((int)p).ProcessName; } catch { }
+              return n + "(" + p + ") " + s;
+            }
+            public static void Run(string log) {
+              uint a = 0; IntPtr b = new IntPtr(-1), c = new IntPtr(-1);
+              using (var w = new StreamWriter(new FileStream(log, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))) {
+                w.AutoFlush = true;
+                while (true) {
+                  uint x = GetClipboardSequenceNumber(); IntPtr y = GetClipboardOwner(), z = GetOpenClipboardWindow();
+                  if (x != a || y != b || z != c) { w.WriteLine(DateTime.UtcNow.ToString("HH:mm:ss.fff") + "  change " + x + "  owner " + Who(y) + "  open by " + Who(z)); a = x; b = y; c = z; }
+                  Thread.Sleep(1);
+                }
+              }
+            }
+          }
+          "@
+          [R]::Run($Log)
+          '@)
+      - name: Install, start and drive GSpot
+        shell: powershell
+        timeout-minutes: 35
         run: |
-          git checkout 76a2f37 -- src-tauri/src/uia.rs src-tauri/src/commands.rs
-          cat ci-probe/clip.rs >> src-tauri/src/uia.rs
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib probe_clear -- --nocapture
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path
+          $exe = Get-ChildItem dist/*-setup.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force e2e-out | Out-Null
+          $log = Join-Path (Resolve-Path e2e-out).Path "clipboard.log"
+          $rec = Start-Process powershell -NoNewWindow -PassThru -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$env:RUNNER_TEMP\recorder.ps1", $log
+          & powershell -ExecutionPolicy Bypass -File tests/e2e/windows/e2e.ps1 -Installer $exe.FullName -Out e2e-out
+          $code = $LASTEXITCODE
+          Stop-Process -Id $rec.Id -Force -ErrorAction SilentlyContinue
+          exit $code
+      # Without GSpot and without a browser: how long another program needs to empty the clipboard,
+      # when the program that copied is busy, answers, or has ended.
+      - name: How long Windows takes to empty the clipboard
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: powershell
+        run: |
+          [System.IO.File]::WriteAllText("$env:RUNNER_TEMP\owner.ps1", @'
+          param([string]$Mode, [string]$Flag)
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -Name K -Namespace N -MemberDefinition '[DllImport("kernel32.dll")] public static extern void Sleep(uint ms);'
+          [System.Windows.Forms.Clipboard]::SetDataObject("words of the owner", $true, 20, 100)
+          [System.IO.File]::WriteAllText($Flag, "yes")
+          if ($Mode -eq "busy") { [N.K]::Sleep(40000) } elseif ($Mode -eq "answers") { [System.Windows.Forms.Application]::Run() }
+          '@)
+          Add-Type -Name C -Namespace N -MemberDefinition '[DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr h); [DllImport("user32.dll")] public static extern bool EmptyClipboard(); [DllImport("user32.dll")] public static extern bool CloseClipboard();'
+          foreach ($mode in "busy", "answers", "ended") {
+            $flag = "$env:RUNNER_TEMP\copied-$mode.txt"
+            $p = Start-Process powershell -NoNewWindow -PassThru -ArgumentList "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", "$env:RUNNER_TEMP\owner.ps1", $mode, $flag
+            for ($i = 0; $i -lt 200 -and -not (Test-Path $flag); $i++) { Start-Sleep -Milliseconds 100 }
+            if ($mode -eq "ended") { $p.WaitForExit() } else { Start-Sleep -Milliseconds 500 }
+            $open = [N.C]::OpenClipboard([IntPtr]::Zero)
+            $t = [System.Diagnostics.Stopwatch]::StartNew()
+            $done = [N.C]::EmptyClipboard()
+            $ms = $t.ElapsedMilliseconds
+            [void][N.C]::CloseClipboard()
+            "the program that copied: $mode; opened $open, emptied $done after $ms ms" | Tee-Object -Append e2e-out\empty-clipboard.txt
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+          exit 0
+      # Sheets of 12 pictures, one picture for each second of the recording, with the time since its start.
+      - name: Pictures from the recording
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path
+          New-Item -ItemType Directory -Force e2e-frames | Out-Null
+          $time = "drawtext=fontfile='C\:/Windows/Fonts/arial.ttf':text='%{pts\:hms}':x=w-tw-8:y=8:fontsize=24:fontcolor=white:box=1:boxcolor=black"
+          ffmpeg -hide_banner -loglevel error -i e2e-out/session.mp4 -vf "fps=1,scale=1280:-2,$time" -q:v 5 e2e-frames/s%04d.jpg
+          ffmpeg -hide_banner -loglevel error -i e2e-out/session.mp4 -vf "fps=1,crop=1400:830:0:30,scale=700:-2,$time,tile=3x4" -q:v 3 e2e-frames/sheet%03d.jpg
+          Write-Host "$(@(Get-ChildItem e2e-frames).Count) pictures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-${{ matrix.os }}-${{ matrix.scripts }}
+          path: e2e-out/
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frames-${{ matrix.os }}-${{ matrix.scripts }}
+          path: e2e-frames/
+          if-no-files-found: ignore
+          retention-days: 14
